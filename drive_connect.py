@@ -8,6 +8,7 @@ import os
 import io
 import PyPDF2
 import docx
+from datetime import datetime, timezone
 
 # SCOPES
 SCOPES = ['https://www.googleapis.com/auth/drive.readonly']
@@ -63,15 +64,17 @@ def extract_text(file_path):
     return text
 
 
-def list_and_extract_recursive(service, folder_id, parent_path="downloads"):
-    """Recursively list all files and extract text from each."""
+def list_and_extract_recursive(service, folder_id, parent_path="downloads", before_date=None):
+    """Recursively list all files (and subfolders) and extract text from files created before `before_date`."""
     os.makedirs(parent_path, exist_ok=True)
 
-    # List items inside this folder
+    # Build query: get all files/folders in current folder
+    query = f"'{folder_id}' in parents and trashed=false"
     results = service.files().list(
-        q=f"'{folder_id}' in parents and trashed=false",
-        fields="files(id, name, mimeType)"
+        q=query,
+        fields="files(id, name, mimeType, createdTime)"
     ).execute()
+
     items = results.get('files', [])
 
     for item in items:
@@ -79,21 +82,36 @@ def list_and_extract_recursive(service, folder_id, parent_path="downloads"):
             # Recursively process subfolder
             subfolder_path = os.path.join(parent_path, item['name'])
             print(f"\nEntering folder: {item['name']}")
-            list_and_extract_recursive(service, item['id'], subfolder_path)
+            list_and_extract_recursive(service, item['id'], subfolder_path, before_date)
         else:
-            # Process file
-            print(f"Processing file: {item['name']} ({item['id']})")
+            created_time = item.get('createdTime')
+            if created_time:
+                created_datetime = datetime.fromisoformat(created_time.replace('Z', '+00:00'))
+
+                # Ensure both datetimes are timezone-aware in UTC
+                if before_date and created_datetime >= before_date:
+                    print(f"Skipping {item['name']} (uploaded on {created_datetime.date()})")
+                    continue
+
+            print(f"Processing file: {item['name']} ({item['id']}) — uploaded on {created_datetime.date()}")
             local_path = download_file(service, item['id'], item['name'], parent_path)
             text = extract_text(local_path)
             print(f"Extracted text from {item['name']}:\n{text[:500]}...\n")
 
 
-def list_and_extract(folder_id):
+def list_and_extract(folder_id, before_date_str=None):
     """Entry point for recursive extraction."""
     service = get_drive_service()
-    list_and_extract_recursive(service, folder_id)
+
+    before_date = None
+    if before_date_str:
+        # Make before_date timezone-aware (UTC)
+        before_date = datetime.strptime(before_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+    list_and_extract_recursive(service, folder_id, before_date=before_date)
 
 
 if __name__ == '__main__':
     folder_id = '1oVzmFysf2ZoV0d6Cysamg9lxm9HlAadg'
-    list_and_extract(folder_id)
+    before_date_str = '2025-10-09'  # <-- Change this as needed
+    list_and_extract(folder_id, before_date_str)
